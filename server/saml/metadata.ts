@@ -109,6 +109,10 @@ function extractIdpConfig(descriptor: MetadataNode): IdpConfigSnapshot {
 
   const sloServices = asArray(idp[`md:SingleLogoutService`] ?? idp['SingleLogoutService']);
   if (sloServices[0]) config.logoutUrl = asString(sloServices[0], 'Location');
+  const sloRedirect = asString(findBinding(sloServices, 'HTTP-Redirect') ?? {}, 'Location');
+  const sloPost = asString(findBinding(sloServices, 'HTTP-POST') ?? {}, 'Location');
+  if (sloRedirect) config.logoutUrlRedirect = sloRedirect;
+  if (sloPost) config.logoutUrlPost = sloPost;
 
   const keyDescriptors = asArray(idp[`md:KeyDescriptor`] ?? idp['KeyDescriptor']);
   const signingKey = keyDescriptors.find((k) => {

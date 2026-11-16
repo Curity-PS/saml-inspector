@@ -8,8 +8,30 @@ import { PLACEHOLDER_CERT, buildSamlConfig } from '../config/samlConfig';
 import { registerSamlStrategy } from '../saml/strategy';
 import { readSpCert } from '../saml/spKeys';
 import * as persisted from '../config/persistedConfig';
+import * as env from '../config/env';
+import type { SamlStrategyConfig } from '../types/domain';
 
 const router = Router();
+
+/**
+ * How /saml/logout will behave, for the UI. `logoutMode`:
+ *   slo      — SAML Single Logout (LogoutRequest to `logoutUrl`)
+ *   redirect — plain redirect to SAML_IDP_LOGOUT_REDIRECT_URL (takes precedence)
+ *   local    — local session only; the IdP advertises no SLO endpoint
+ */
+function logoutSnapshot(samlConfig: SamlStrategyConfig | null) {
+  const logoutMode = env.SAML_IDP_LOGOUT_REDIRECT_URL
+    ? 'redirect'
+    : samlConfig?.logoutUrl
+      ? 'slo'
+      : 'local';
+  return {
+    logoutMode,
+    logoutUrl: samlConfig?.logoutUrl,
+    logoutBinding: samlConfig?.logoutBinding ?? 'HTTP-Redirect',
+    logoutCallbackUrl: samlConfig?.logoutCallbackUrl
+  };
+}
 
 router.get('/health', (req, res) => {
   const samlConfig = state.getSamlConfig();
@@ -51,7 +73,8 @@ router.get('/config', (req, res) => {
     hasCert: !!samlConfig?.idpCert && samlConfig.idpCert !== PLACEHOLDER_CERT,
     identifierFormat: samlConfig?.identifierFormat,
     signAuthnRequests: samlConfig?.signAuthnRequests ?? false,
-    authnRequestBinding: samlConfig?.authnRequestBinding ?? 'HTTP-Redirect'
+    authnRequestBinding: samlConfig?.authnRequestBinding ?? 'HTTP-Redirect',
+    ...logoutSnapshot(samlConfig)
   });
 });
 
@@ -105,7 +128,8 @@ router.post('/config', (req, res) => {
       hasCert: !!next.samlConfig.idpCert && next.samlConfig.idpCert !== PLACEHOLDER_CERT,
       identifierFormat: next.samlConfig.identifierFormat,
       signAuthnRequests: next.samlConfig.signAuthnRequests,
-      authnRequestBinding: next.samlConfig.authnRequestBinding
+      authnRequestBinding: next.samlConfig.authnRequestBinding,
+      ...logoutSnapshot(next.samlConfig)
     }
   });
 });

@@ -50,6 +50,8 @@ describe('parseMetadata — IdP', () => {
     expect(config.issuer).toBe('https://idp.example.org/metadata');
     expect(config.entryPoint).toBe('https://idp.example.org/sso-redirect');
     expect(config.logoutUrl).toBe('https://idp.example.org/slo');
+    expect(config.logoutUrlRedirect).toBe('https://idp.example.org/slo');
+    expect(config.logoutUrlPost).toBeUndefined();
     // Cert whitespace must be stripped.
     expect(config.cert).toBe('MIID-FAKE-CERTWITHWHITESPACE');
   });

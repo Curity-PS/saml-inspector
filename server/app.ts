@@ -8,6 +8,7 @@ import cors from 'cors';
 import * as env from './config/env';
 import diagnosticRoutes from './routes/diagnostic';
 import samlAuthRoutes from './routes/samlAuth';
+import samlLogoutRoutes from './routes/samlLogout';
 import unsolicitedRoutes from './routes/unsolicited';
 
 /**
@@ -41,6 +42,7 @@ export function createApp(): Express {
   app.use('/api', diagnosticRoutes);
   app.use('/api/unsolicited', unsolicitedRoutes);
   app.use('/saml', samlAuthRoutes);
+  app.use('/saml', samlLogoutRoutes);
 
   return app;
 }

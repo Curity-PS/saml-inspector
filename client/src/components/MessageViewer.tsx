@@ -19,7 +19,9 @@ import {
   Check,
   Copy,
   Signature,
-  ShieldOff
+  ShieldOff,
+  ShieldAlert,
+  LogOut
 } from 'lucide-react';
 import { decodeMessage } from '../api/messages';
 import type {
@@ -27,6 +29,7 @@ import type {
   CapturedRequest,
   CapturedResponse,
   DecodedMessage,
+  LogoutCaptureInfo,
   MessageStore
 } from '../types/api';
 
@@ -122,7 +125,7 @@ function MessageViewer({ messages, onClear, onRefresh }: MessageViewerProps) {
             <MessageList
               items={messages.requests}
               labelPrefix="SAML Request"
-              emptyText="No SAML requests captured yet. Run the SP-Initiated flow to capture an AuthnRequest."
+              emptyText="No SAML requests captured yet. Run the SP-Initiated flow to capture an AuthnRequest, or sign out to capture a LogoutRequest."
               expandedIndex={expandedIndex}
               onToggle={toggleExpand}
             />
@@ -375,6 +378,7 @@ function MessageList({
         const requestMsg =
           !isResponse && 'signed' in msg ? (msg as CapturedRequest) : null;
         const signedMsg = requestMsg ?? responseMsg;
+        const logout = msg.logout;
         return (
           <div key={index} className="border border-hairline rounded-lg overflow-hidden">
             <button
@@ -384,6 +388,12 @@ function MessageList({
             >
               <span className="text-sm font-medium text-ink-800 flex items-center gap-2">
                 {labelPrefix} #{index + 1}
+                {logout && (
+                  <Badge variant="secondary" className="text-[10px] py-0 gap-1">
+                    <LogOut className="h-3 w-3" />
+                    Logout {logout.direction === 'sent' ? '· sent' : '· received'}
+                  </Badge>
+                )}
                 {isUnsolicited ? (
                   <Badge variant="warning" className="text-[10px] py-0">
                     Unsolicited
@@ -411,6 +421,12 @@ function MessageList({
                     Assertion signed
                   </Badge>
                 )}
+                {logout?.error && (
+                  <Badge variant="warning" className="text-[10px] py-0 gap-1">
+                    <ShieldAlert className="h-3 w-3" />
+                    Rejected
+                  </Badge>
+                )}
               </span>
               <div className="flex items-center gap-3">
                 <span className="text-xs font-mono text-ink-400">
@@ -426,7 +442,8 @@ function MessageList({
 
             {expandedIndex === index && (
               <div className="p-4 animate-fade-in space-y-3">
-                {requestMsg && requestMsg.signed && requestMsg.sigAlg && (
+                {logout && signedMsg && <LogoutDetails msg={signedMsg} logout={logout} />}
+                {!logout && requestMsg && requestMsg.signed && requestMsg.sigAlg && (
                   <div className="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-xs space-y-1">
                     <div className="font-semibold text-emerald-800 uppercase tracking-wider">
                       Redirect-binding signature (URL params)
@@ -438,20 +455,20 @@ function MessageList({
                     )}
                   </div>
                 )}
-                {requestMsg && requestMsg.signed && !requestMsg.sigAlg && (
+                {!logout && requestMsg && requestMsg.signed && !requestMsg.sigAlg && (
                   <div className="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
                     POST-binding signature — embedded as{' '}
                     <code className="font-mono">&lt;ds:Signature&gt;</code> inside the
                     AuthnRequest XML below.
                   </div>
                 )}
-                {requestMsg && !requestMsg.signed && (
+                {!logout && requestMsg && !requestMsg.signed && (
                   <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                    Request was sent unsigned. Enable "Sign AuthnRequest" in the SP-Initiated
+                    Request was sent unsigned. Enable "Sign SAML requests" in the SP-Initiated
                     config.
                   </div>
                 )}
-                {responseMsg && responseMsg.signed && (
+                {!logout && responseMsg && responseMsg.signed && (
                   <div className="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-xs space-y-1">
                     <div className="font-semibold text-emerald-800 uppercase tracking-wider">
                       Signature ({responseMsg.assertionSigned ? 'Assertion' : 'Response'})
@@ -460,7 +477,7 @@ function MessageList({
                     <ParamRow label="DigestAlg" value={responseMsg.digestAlgorithm} />
                   </div>
                 )}
-                {responseMsg && !responseMsg.signed && (
+                {!logout && responseMsg && !responseMsg.signed && (
                   <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
                     Response is unsigned — neither the envelope nor the assertion carries a{' '}
                     <code className="font-mono">&lt;ds:Signature&gt;</code>.
@@ -475,6 +492,73 @@ function MessageList({
           </div>
         );
       })}
+    </div>
+  );
+}
+
+/**
+ * Signature + outcome summary for a captured LogoutRequest / LogoutResponse.
+ * Covers both bindings (detached URL params vs embedded <ds:Signature>) and
+ * both directions (sent by this SP vs received from the IdP).
+ */
+function LogoutDetails({
+  msg,
+  logout
+}: {
+  msg: CapturedRequest | CapturedResponse;
+  logout: LogoutCaptureInfo;
+}) {
+  const sent = logout.direction === 'sent';
+  const detached = logout.binding === 'HTTP-Redirect';
+  const verification = sent
+    ? undefined
+    : logout.signatureValid === true
+      ? 'valid (verified against the IdP certificate)'
+      : logout.signatureValid === false
+        ? 'INVALID'
+        : msg.signed
+          ? 'not verified (no IdP certificate configured)'
+          : undefined;
+  const tone =
+    logout.error || logout.signatureValid === false || !msg.signed
+      ? 'border-amber-200 bg-amber-50 text-amber-900'
+      : 'border-emerald-200 bg-emerald-50 text-emerald-900';
+
+  return (
+    <div className={`rounded-md border p-3 text-xs space-y-1 ${tone}`}>
+      <div className="font-semibold uppercase tracking-wider">
+        {sent ? 'Sent to IdP' : 'Received from IdP'} · {logout.binding}
+      </div>
+      {logout.error && <ParamRow label="Rejected" value={logout.error} />}
+      {logout.statusCode && <ParamRow label="Status" value={logout.statusCode} />}
+      {msg.signed ? (
+        <>
+          <div>
+            {detached ? (
+              <>
+                Signed — detached <code className="font-mono">SigAlg</code> +{' '}
+                <code className="font-mono">Signature</code> URL params.
+              </>
+            ) : (
+              <>
+                Signed — embedded <code className="font-mono">&lt;ds:Signature&gt;</code> in
+                the XML below.
+              </>
+            )}
+          </div>
+          <ParamRow label="Verified" value={verification} />
+          <ParamRow label="SigAlg" value={msg.sigAlg ?? msg.signatureAlgorithm} />
+          <ParamRow label="DigestAlg" value={msg.digestAlgorithm} />
+          <ParamRow label="Signature" value={msg.signature} truncate />
+        </>
+      ) : (
+        <div>
+          {sent
+            ? 'Sent unsigned. Enable "Sign SAML requests" in the SP-Initiated config to sign logout messages.'
+            : 'The IdP sent this message unsigned.'}
+        </div>
+      )}
+      <ParamRow label="RelayState" value={msg.relayState} />
     </div>
   );
 }

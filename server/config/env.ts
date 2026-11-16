@@ -24,6 +24,12 @@ export const SAML_IDP_SKIP_CERT_VALIDATION: boolean =
 export const SAML_IDP_LOGOUT_REDIRECT_URL: string | null =
   process.env.SAML_IDP_LOGOUT_REDIRECT_URL || null;
 
+// SAML Single Logout. SAML_IDP_LOGOUT_URL is a manual override for the IdP's
+// SingleLogoutService location; normally it is discovered from IdP metadata
+// (see bootstrap.ts) and read from process.env at buildSamlConfig() time.
+export const SAML_SP_LOGOUT_CALLBACK_URL: string =
+  process.env.SAML_SP_LOGOUT_CALLBACK_URL || `http://localhost:${PORT}/saml/logout/callback`;
+
 export const SAML_SP_ISSUER: string =
   process.env.SAML_SP_ISSUER || `http://localhost:${PORT}/saml/metadata`;
 export const SAML_SP_CALLBACK_URL: string =
