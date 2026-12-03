@@ -23,10 +23,20 @@ export interface SamlStrategyConfig {
   forceAuthn: boolean;
   skipRequestCompression: boolean;
   authnRequestBinding: 'HTTP-Redirect' | 'HTTP-POST';
-  // SP signing material. Present only when signAuthnRequests is true —
-  // passport-saml signs outbound AuthnRequest / LogoutRequest iff privateKey
-  // is supplied. For HTTP-Redirect binding the signature is detached on the
-  // URL (SigAlg + Signature query params), not embedded inside the XML.
+  // Single Logout. `logoutUrl` is the IdP's SingleLogoutService location —
+  // absent when the IdP advertises none, in which case /saml/logout falls
+  // back to a local-only logout. `logoutBinding` is the binding used for the
+  // LogoutRequest / LogoutResponse we send there: it follows
+  // authnRequestBinding unless the IdP only offers the other one.
+  // `logoutCallbackUrl` is our own SLO endpoint (advertised in SP metadata).
+  logoutUrl?: string;
+  logoutBinding: 'HTTP-Redirect' | 'HTTP-POST';
+  logoutCallbackUrl: string;
+  // SP signing material. Present only when signAuthnRequests is true. The
+  // same toggle and key sign the outbound AuthnRequest (via passport-saml)
+  // and the outbound LogoutRequest / LogoutResponse (via saml/logout.ts).
+  // For HTTP-Redirect binding the signature is detached on the URL
+  // (SigAlg + Signature query params), not embedded inside the XML.
   signAuthnRequests: boolean;
   privateKey?: string;
   publicCert?: string;
@@ -49,7 +59,10 @@ export interface SamlConfigState {
 export interface IdpConfigSnapshot {
   issuer?: string;
   entryPoint?: string;
+  /** First advertised SingleLogoutService location, whatever its binding. */
   logoutUrl?: string;
+  logoutUrlRedirect?: string;
+  logoutUrlPost?: string;
   cert?: string;
 }
 
@@ -88,6 +101,29 @@ export interface CapturedRequest {
   sigAlg?: string;
   signature?: string;
   relayState?: string;
+  /** Embedded (POST-binding) signature algorithms, when present. */
+  signatureAlgorithm?: string;
+  digestAlgorithm?: string;
+  logout?: LogoutCaptureInfo;
+}
+
+/**
+ * Present on captured LogoutRequest / LogoutResponse entries. Absence means
+ * the entry belongs to the sign-in flow (AuthnRequest / Response).
+ */
+export interface LogoutCaptureInfo {
+  /** `sent` = produced by this SP; `received` = came from the IdP. */
+  direction: 'sent' | 'received';
+  binding: 'HTTP-Redirect' | 'HTTP-POST';
+  /**
+   * Received messages only: outcome of verifying the signature against the
+   * IdP cert. Undefined when unsigned or when no IdP cert is configured.
+   */
+  signatureValid?: boolean;
+  /** LogoutResponse only: top-level status code URI. */
+  statusCode?: string;
+  /** Why a received message was rejected, if it was. */
+  error?: string;
 }
 
 export interface CapturedResponse {
@@ -101,6 +137,11 @@ export interface CapturedResponse {
   assertionSigned: boolean;
   signatureAlgorithm?: string;
   digestAlgorithm?: string;
+  /** Redirect-binding detached signature params (logout messages only). */
+  sigAlg?: string;
+  signature?: string;
+  relayState?: string;
+  logout?: LogoutCaptureInfo;
 }
 
 export interface CapturedAssertion {

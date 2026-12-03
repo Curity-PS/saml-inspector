@@ -69,6 +69,19 @@ function getSamlStrategy(): SamlStrategyWithInternal | undefined {
   return strategies['saml'] as SamlStrategyWithInternal | undefined;
 }
 
+// node-saml only advertises our SingleLogoutService with the HTTP-POST
+// binding. /saml/logout/callback accepts HTTP-Redirect too, so add a sibling
+// entry — the schema wants all SingleLogoutService elements adjacent.
+const SLO_SERVICE_RE =
+  /<SingleLogoutService\b[^>]*Binding="urn:oasis:names:tc:SAML:2\.0:bindings:HTTP-POST"[^>]*\/>/;
+
+export function advertiseRedirectSlo(metadataXml: string): string {
+  return metadataXml.replace(
+    SLO_SERVICE_RE,
+    (post) => post + post.replace('bindings:HTTP-POST', 'bindings:HTTP-Redirect')
+  );
+}
+
 // SAML SP metadata XML
 router.get('/metadata', (req, res) => {
   try {
@@ -82,7 +95,9 @@ router.get('/metadata', (req, res) => {
     // the metadata's <KeyDescriptor use="signing"> so Curity can verify it.
     const samlConfig = state.getSamlConfig();
     const signingCert = samlConfig?.signAuthnRequests ? samlConfig.publicCert ?? null : null;
-    const metadata = strategy._saml.generateServiceProviderMetadata(null, signingCert);
+    const metadata = advertiseRedirectSlo(
+      strategy._saml.generateServiceProviderMetadata(null, signingCert)
+    );
     res.type('application/xml').send(metadata);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -211,36 +226,6 @@ router.post('/callback', (req: Request, res: Response, next: NextFunction) => {
       res.redirect(`${env.CLIENT_ORIGIN}/?success=true`);
     });
   })(req, res, next);
-});
-
-// Local logout, then redirect to IdP logout (if configured).
-router.get('/logout', (req, res) => {
-  const idpLogoutUrl = env.SAML_IDP_LOGOUT_REDIRECT_URL;
-  req.logout((err) => {
-    if (err) console.error('❌ Logout error:', err.message);
-    req.session.destroy(() => {
-      if (idpLogoutUrl) {
-        console.log('🔓 Redirecting to IDP logout:', idpLogoutUrl);
-        res.redirect(idpLogoutUrl);
-      } else {
-        console.log('⚠️  No IDP logout URL configured, local session destroyed only');
-        res.redirect(env.CLIENT_ORIGIN);
-      }
-    });
-  });
-});
-
-// IdP-initiated logout callback target.
-router.get('/logout/callback', (req, res) => {
-  console.log('✅ IDP logout callback received');
-  if (req.isAuthenticated()) {
-    req.logout((err) => {
-      if (err) console.error('❌ Logout callback error:', err.message);
-      req.session.destroy(() => res.redirect(`${env.CLIENT_ORIGIN}/?logout=true`));
-    });
-  } else {
-    res.redirect(`${env.CLIENT_ORIGIN}/?logout=true`);
-  }
 });
 
 export default router;

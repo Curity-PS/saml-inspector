@@ -27,6 +27,28 @@ export const PLACEHOLDER_CERT =
   'rqJhDKnKWK8P7HrBEZhNUvFxCHcL9XQJQR8dOc+ZnPTfHY3qvLkqJxOVPcPwBrRO0OPWsL9qhQ==';
 
 /**
+ * Pick the IdP SingleLogoutService location + binding to use for the logout
+ * messages we send. Precedence: a manual SAML_IDP_LOGOUT_URL (used with the
+ * preferred binding), then the metadata-advertised endpoint for the
+ * preferred binding, then whichever binding the IdP does advertise.
+ */
+export function resolveLogoutEndpoint(preferred: 'HTTP-Redirect' | 'HTTP-POST'): {
+  logoutUrl?: string;
+  logoutBinding: 'HTTP-Redirect' | 'HTTP-POST';
+} {
+  const manual = process.env.SAML_IDP_LOGOUT_URL;
+  if (manual) return { logoutUrl: manual, logoutBinding: preferred };
+
+  const redirect = process.env.SAML_IDP_LOGOUT_URL_REDIRECT;
+  const post = process.env.SAML_IDP_LOGOUT_URL_POST;
+  const preferredUrl = preferred === 'HTTP-POST' ? post : redirect;
+  if (preferredUrl) return { logoutUrl: preferredUrl, logoutBinding: preferred };
+  if (redirect) return { logoutUrl: redirect, logoutBinding: 'HTTP-Redirect' };
+  if (post) return { logoutUrl: post, logoutBinding: 'HTTP-POST' };
+  return { logoutBinding: preferred };
+}
+
+/**
  * Build the passport-saml strategy config and decide whether SAML is
  * "configured enough" to register a real strategy.
  *
@@ -73,6 +95,8 @@ export function buildSamlConfig(
     // bindings, so we set skipRequestCompression=true when using POST.
     // For Redirect, deflation is required (URL length limits).
     skipRequestCompression: resolvedBinding === 'HTTP-POST',
+    ...resolveLogoutEndpoint(resolvedBinding),
+    logoutCallbackUrl: env.SAML_SP_LOGOUT_CALLBACK_URL,
     signAuthnRequests
   };
 

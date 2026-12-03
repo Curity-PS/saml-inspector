@@ -28,11 +28,13 @@ server/
 │   ├── strategy.ts           # registerSamlStrategy() (real or stub)
 │   ├── spKeys.ts             # SP-role signing keypair (signs AuthnRequest when toggle ON)
 │   ├── metadata.ts           # parseMetadata (idp|sp overloads) + fetchMetadata
+│   ├── logout.ts             # SLO wire format: build/sign/encode/verify LogoutRequest + LogoutResponse (both bindings)
 │   ├── decode.ts             # decodeSAML — base64 + inflate + pretty-print
 │   └── messageStore.ts       # In-memory captured-messages store (requests/responses/assertions)
 ├── routes/
 │   ├── diagnostic.ts         # /api/health, /api/session, /api/config, /api/messages, /api/decode, /api/parse-metadata, /api/idp-status
-│   ├── samlAuth.ts           # /saml/login, /saml/callback, /saml/metadata, /saml/logout, /saml/logout/callback
+│   ├── samlAuth.ts           # /saml/login, /saml/callback, /saml/metadata
+│   ├── samlLogout.ts         # /saml/logout, /saml/logout/callback (Single Logout, SP- and IdP-initiated)
 │   └── unsolicited.ts        # /api/unsolicited/{send,defaults,cert,callback}
 ├── lib/
 │   └── httpClient.ts         # fetchText + headCheck — shared insecure http/https helpers
@@ -119,7 +121,9 @@ SP-initiated:
 - `SAML_SP_CALLBACK_URL` - SAML assertion consumer service URL
 - `SAML_IDP_METADATA_URL` - Auto-configure from IDP metadata (recommended)
 - `SAML_IDP_ENTRY_POINT` / `SAML_IDP_CERT` - Manual IDP configuration fallback
-- `SAML_IDP_LOGOUT_REDIRECT_URL` - Curity IDP logout endpoint with redirect back to SP
+- `SAML_IDP_LOGOUT_URL` - Override for the IdP SingleLogoutService location (normally discovered from metadata)
+- `SAML_SP_LOGOUT_CALLBACK_URL` - Our SLO endpoint (default `http://localhost:3001/saml/logout/callback`)
+- `SAML_IDP_LOGOUT_REDIRECT_URL` - Non-SAML alternative: plain redirect to Curity's logout endpoint. Takes precedence over SLO when set.
 - `SAML_IDP_SKIP_CERT_VALIDATION` - Skip certificate validation for testing
 
 Unsolicited test (all have sensible defaults):
@@ -135,7 +139,7 @@ Unsolicited test (all have sensible defaults):
 
 - **Backend:** Modular Express app, side-effect free `createApp()` in `app.ts`. Bootstrap in `index.ts` (loadIdpMetadata → ensureUnsolicitedKeys → buildSamlConfig → registerSamlStrategy → listen). Mutable SAML state lives in `state.ts` (set at bootstrap, read by routes). Routes split by domain (`diagnostic`, `samlAuth`, `unsolicited`). SAML messages are stored in-memory in `saml/messageStore.ts`. The unsolicited-test backend in `server/unsolicited/` is independent of passport-saml — it builds, signs and POSTs SAML Responses with `xml-crypto` directly.
 - **Frontend:** React SPA with a hash-routed tab UI (`useTab`, `#/overview` / `#/sp-initiated` / `#/unsolicited` / `#/inspector`). `App.tsx` mounts all four tabs at startup and toggles visibility via the HTML `hidden` attribute (mount-all-then-hide) so panel-local state survives tab switches. Server state lives in `useDiagnosticData` (session/config/messages + refetch with an `isInitialLoad` guard); `useIdpStatus` polls reachability every 30s; `useLocalStorage` persists the user-confirmed items on the Overview's `SetupChecklist`. Every server endpoint has a typed wrapper in `client/src/api/*`. Vite proxies `/api` and `/saml` to the backend. The unsolicited flow's `result` state lives **inside `UnsolicitedTab`**, not lifted — so the parent must not unmount the tab content during refetches OR tab switches (see Gotchas).
-- **Tests:** Vitest unit + supertest integration suite, co-located beside source as `*.test.ts` (65 tests, ~650ms). High coverage on the SAML wire-format helpers (sign 96%, metadata 96%, buildResponse 92%, samlConfig 100%, cookieJar 100%). Manual UI testing still required for the full unsolicited end-to-end (needs a live Curity).
+- **Tests:** Vitest unit + supertest integration suite, co-located beside source as `*.test.ts` (runs in ~1–2s). Coverage is concentrated on the SAML wire-format helpers (signing, metadata, buildResponse, samlConfig, cookieJar, logout). Requires Node ≥20 — under Node 18 vitest fails to load its config with `ERR_REQUIRE_ESM`. Manual UI testing still required for the full unsolicited end-to-end (needs a live Curity).
 
 ## API Routes
 
@@ -150,7 +154,8 @@ SP-initiated + diagnostic:
 - `GET /saml/metadata` - SP metadata XML
 - `GET /saml/login` - Initiate SAML authentication
 - `POST /saml/callback` - SAML assertion consumer service
-- `GET /saml/logout` / `GET /saml/logout/callback` - SLO
+- `GET /saml/logout` - SP-initiated Single Logout (sends LogoutRequest; falls back to plain redirect / local logout)
+- `GET|POST /saml/logout/callback` - SingleLogoutService: receives the IdP's LogoutResponse or an IdP-initiated LogoutRequest
 
 Unsolicited test:
 - `POST /api/unsolicited/send` - Build + sign + POST unsolicited Response, drive OAuth chain, return tokens
@@ -181,6 +186,18 @@ Unsolicited test:
 6. **The auto-submit form is POST, not GET** — Curity returns `<form method="post">` with a hidden CSRF `token` input. `oauthChain.ts::followAutoSubmitForm` branches on method.
 7. **Self-signed TLS.** `NODE_TLS_REJECT_UNAUTHORIZED='0'` is set narrowly inside `unsolicited/http/request.ts::request` (saved and restored around each fetch). Keep the scope narrow; don't promote to the whole process.
 8. **OAuth `redirect_uri` is a real URL on this app.** Defaults to `http://localhost:3001/api/unsolicited/callback`. That route exists so the registered `redirect_uri` is legitimate, but the code is captured server-side from the 303 `Location` header — the browser never lands on `/callback` in the default flow.
+
+### Single Logout (SLO)
+
+1. **Logout does not go through passport-saml.** node-saml 5.x only speaks HTTP-Redirect for logout (detached signature), and Curity ignores Redirect-binding signatures — so `server/saml/logout.ts` hand-builds both bindings. Don't "simplify" it back onto `strategy.logout()`.
+2. **One toggle, one binding.** Logout messages are signed iff `signAuthnRequests` is on (same SP key) and use `authnRequestBinding`, unless the IdP only advertises SLO on the other binding (`resolveLogoutEndpoint`).
+3. **Redirect signatures cover raw octets.** `verifyRedirectSignature` works on the raw query string, and `encodeLogoutMessage` builds the URL from the exact string it signed. Re-encoding via `URLSearchParams` breaks verification.
+4. **Read fields from the signed bytes only.** `verifyEmbeddedSignature` returns the canonical XML the signature covers; `processInboundLogout` re-parses from that. Parsing the original document instead re-opens signature wrapping (asserted by `logout.test.ts`).
+5. **IdP-initiated logout scans the session store.** The IdP's cross-site POST arrives without the SameSite=Lax session cookie, so `terminateSessionsFor` matches sessions by NameID/SessionIndex via `store.all()` instead of trusting `req.user`. Only an *empty* SessionIndex list is a wildcard; when indexes are named, a stored session without one is left alone.
+6. **Inbound logout messages must be signed** unless `SAML_IDP_SKIP_CERT_VALIDATION=true`. The LogoutResponse is only ever sent to the configured IdP endpoint, never to a location from the request.
+7. **Redirect-binding params come from the raw query, never `req.query`.** Express decodes parameter *names*, so `%53AMLRequest=<forged>` appended to a signed `SAMLResponse` would be processed while the signature check covered the other token. `parseRedirectQuery` (route) and `verifyRedirectSignature` share one scanner that rejects percent-encoded/duplicated protocol names and both message types at once; `processInboundLogout` also requires the verified token to decode to the exact payload processed. Asserted by `logout.test.ts` + `samlLogout.test.ts`.
+8. **Replay protection is two-layered (strict mode).** `IssueInstant` must be within `MAX_MESSAGE_AGE_MS` (5 min) + `CLOCK_SKEW_MS` (1 min) and not in the future; LogoutRequest IDs go into `markLogoutRequestSeen` *before* sessions are terminated. The seen-ID TTL only has to outlive the freshness window — don't drop the IssueInstant check thinking the cache alone suffices.
+9. **Never re-inflate a captured payload.** `record()` in `samlLogout.ts` reuses the XML already decoded under `MAX_INFLATED_BYTES` (shared from `decode.ts`); calling `decodeSAML(raw)` there would re-expand a rejected deflate bomb into the message store.
 
 ### Audience-validation gap (the original motivation)
 

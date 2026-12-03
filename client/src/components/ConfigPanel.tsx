@@ -143,6 +143,17 @@ function ConfigPanel({ config, onUpdate }: ConfigPanelProps) {
           <ConfigRow label="SP Entity ID" value={config?.issuer} mono />
           <ConfigRow label="Callback URL" value={config?.callbackUrl} mono />
           <ConfigRow
+            label="Single Logout"
+            value={
+              config?.logoutMode === 'slo'
+                ? `${config.logoutUrl ?? ''} (${config.logoutBinding})`
+                : config?.logoutMode === 'redirect'
+                  ? 'Plain redirect (SAML_IDP_LOGOUT_REDIRECT_URL)'
+                  : 'Local session only (no IdP SLO endpoint)'
+            }
+            mono={config?.logoutMode === 'slo'}
+          />
+          <ConfigRow
             label="IDP Certificate"
             value={
               config?.hasCert ? (
@@ -417,7 +428,7 @@ function SignAuthnRequestToggle({ enabled, onChange }: SignAuthnRequestTogglePro
         <div className="space-y-1">
           <div className="flex items-center gap-2 text-sm text-ink-700">
             <Signature className="h-4 w-4 text-ink-500" />
-            <span>Sign AuthnRequest</span>
+            <span>Sign SAML requests</span>
           </div>
           <p className="text-xs text-ink-400 max-w-md">
             When ON, the SP-Initiated{' '}
@@ -426,7 +437,10 @@ function SignAuthnRequestToggle({ enabled, onChange }: SignAuthnRequestTogglePro
             XML-embedded (<code>&lt;ds:Signature&gt;</code>). With{' '}
             <strong>HTTP-Redirect</strong> binding the signature is detached as{' '}
             <code>SigAlg</code> + <code>Signature</code> query params (per SAML spec).
-            Register the SP signing cert on Curity to enable verification.
+            The same key and rule also sign the{' '}
+            <code className="font-mono">&lt;samlp:LogoutRequest&gt;</code> /{' '}
+            <code className="font-mono">&lt;samlp:LogoutResponse&gt;</code> sent during
+            Single Logout. Register the SP signing cert on Curity to enable verification.
           </p>
         </div>
         <button
@@ -437,7 +451,7 @@ function SignAuthnRequestToggle({ enabled, onChange }: SignAuthnRequestTogglePro
           }`}
           role="switch"
           aria-checked={enabled}
-          aria-label="Sign AuthnRequest"
+          aria-label="Sign SAML requests"
         >
           <span
             className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition-transform ${

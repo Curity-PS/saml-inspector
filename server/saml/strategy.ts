@@ -39,6 +39,13 @@ export function registerSamlStrategy({
     console.log(`   Issuer: ${samlConfig.issuer}`);
     console.log(`   Callback URL: ${samlConfig.callbackUrl}`);
     console.log(
+      `   Single Logout: ${
+        samlConfig.logoutUrl
+          ? `${samlConfig.logoutUrl} (${samlConfig.logoutBinding})`
+          : 'IdP advertises no SLO endpoint — local logout only'
+      }`
+    );
+    console.log(
       `   AuthnRequest signing: ${
         samlConfig.signAuthnRequests ? 'ON (RSA-SHA256)' : 'off (unsigned)'
       }`

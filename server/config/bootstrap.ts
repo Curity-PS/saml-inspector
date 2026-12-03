@@ -20,9 +20,14 @@ export async function loadIdpMetadata(): Promise<void> {
 
     if (config.entryPoint) process.env.SAML_IDP_ENTRY_POINT = config.entryPoint;
     if (config.cert) process.env.SAML_IDP_CERT = config.cert;
+    if (config.logoutUrlRedirect) {
+      process.env.SAML_IDP_LOGOUT_URL_REDIRECT = config.logoutUrlRedirect;
+    }
+    if (config.logoutUrlPost) process.env.SAML_IDP_LOGOUT_URL_POST = config.logoutUrlPost;
 
     console.log(`   Entry Point: ${config.entryPoint}`);
     console.log(`   Certificate: ${config.cert ? 'Loaded from metadata' : 'Not found'}`);
+    console.log(`   Single Logout: ${config.logoutUrl ?? 'Not advertised by the IdP'}`);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     console.warn('⚠️  Failed to fetch/parse IDP metadata:', message);

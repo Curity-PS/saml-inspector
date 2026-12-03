@@ -29,6 +29,11 @@ export interface SamlConfigSnapshot {
   identifierFormat: string | null;
   signAuthnRequests: boolean;
   authnRequestBinding: 'HTTP-Redirect' | 'HTTP-POST';
+  /** slo = SAML Single Logout; redirect = SAML_IDP_LOGOUT_REDIRECT_URL; local = local session only. */
+  logoutMode: 'slo' | 'redirect' | 'local';
+  logoutUrl?: string;
+  logoutBinding: 'HTTP-Redirect' | 'HTTP-POST';
+  logoutCallbackUrl?: string;
 }
 
 export interface ConfigUpdate {
@@ -48,6 +53,8 @@ export interface ParsedIdpMetadata {
   issuer?: string;
   entryPoint?: string;
   logoutUrl?: string;
+  logoutUrlRedirect?: string;
+  logoutUrlPost?: string;
   cert?: string;
 }
 
@@ -72,6 +79,16 @@ export interface DecodedSamlContent {
   raw?: string;
 }
 
+/** Present on captured LogoutRequest / LogoutResponse entries only. */
+export interface LogoutCaptureInfo {
+  direction: 'sent' | 'received';
+  binding: 'HTTP-Redirect' | 'HTTP-POST';
+  /** Received only. Undefined = unsigned, or no IdP cert to verify against. */
+  signatureValid?: boolean;
+  statusCode?: string;
+  error?: string;
+}
+
 export interface CapturedRequest {
   timestamp: string;
   raw: string;
@@ -80,6 +97,9 @@ export interface CapturedRequest {
   sigAlg?: string;
   signature?: string;
   relayState?: string;
+  signatureAlgorithm?: string;
+  digestAlgorithm?: string;
+  logout?: LogoutCaptureInfo;
 }
 
 export interface CapturedResponse {
@@ -91,6 +111,10 @@ export interface CapturedResponse {
   assertionSigned: boolean;
   signatureAlgorithm?: string;
   digestAlgorithm?: string;
+  sigAlg?: string;
+  signature?: string;
+  relayState?: string;
+  logout?: LogoutCaptureInfo;
 }
 
 export interface CapturedAssertion {

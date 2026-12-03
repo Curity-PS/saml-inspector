@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as zlib from 'node:zlib';
-import { decodeSAML } from './decode';
+import { MAX_INFLATED_BYTES, decodeSAML } from './decode';
 
 const SAMPLE_XML = '<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol"><Status/></samlp:Response>';
 
@@ -51,5 +51,13 @@ describe('decodeSAML', () => {
     if ('error' in result) throw new Error('expected success result');
     expect(result.xml).toBe('not valid xml at all');
     expect(result.json).toBeNull();
+  });
+
+  it('refuses deflate bombs instead of inflating them without bound', () => {
+    const bomb = zlib.deflateRawSync(Buffer.alloc(MAX_INFLATED_BYTES * 4, 'a')).toString('base64');
+    const result = decodeSAML(bomb);
+    if (!('error' in result)) throw new Error('expected failure result');
+    expect(result.error).toMatch(/exceeds/);
+    expect(result.raw.length).toBeLessThanOrEqual(4096);
   });
 });
