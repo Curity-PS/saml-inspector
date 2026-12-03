@@ -86,6 +86,7 @@ beforeEach(() => {
   configure(true, 'HTTP-Redirect');
   messageStore.clear();
   logout.clearPendingLogoutRequests();
+  logout.clearSeenLogoutRequests();
 });
 
 async function signedInAgent() {
@@ -362,6 +363,34 @@ describe('IdP-initiated logout', () => {
       .expect(302);
     expect(await isAuthenticated(victim)).toBe(false);
     expect(await isAuthenticated(other)).toBe(true);
+  });
+
+  it('refuses a replayed LogoutRequest: sessions created after it survive', async () => {
+    const { encoded } = idpRequest('HTTP-POST', idp);
+    const post = () =>
+      request(app)
+        .post('/saml/logout/callback')
+        .type('form')
+        .send({ SAMLRequest: encoded.payload })
+        .expect(302);
+
+    const first = await signedInAgent();
+    await post();
+    expect(await isAuthenticated(first)).toBe(false);
+
+    const second = await signedInAgent();
+    const res = await post();
+    const response = logout.parseLogoutMessage(
+      logout.decodeLogoutPayload(
+        new URL(res.headers.location as string).searchParams.get('SAMLResponse') as string,
+        'HTTP-Redirect'
+      )
+    );
+    expect(response.statusCode).toBe(logout.STATUS_REQUESTER);
+    expect(await isAuthenticated(second)).toBe(true);
+    expect(messageStore.getAll().requests.at(-1)?.logout?.error).toBe(
+      'LogoutRequest ID has already been processed'
+    );
   });
 
   it('refuses unsigned or forged requests: session survives and the IdP gets a Requester status', async () => {

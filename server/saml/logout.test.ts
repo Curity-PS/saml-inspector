@@ -5,14 +5,18 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { DOMParser } from '@xmldom/xmldom';
 import { ensureSpKeysExist } from './spKeys';
 import {
+  CLOCK_SKEW_MS,
+  MAX_MESSAGE_AGE_MS,
   STATUS_SUCCESS,
   buildLogoutRequest,
   buildLogoutResponse,
   certToPem,
   clearPendingLogoutRequests,
+  clearSeenLogoutRequests,
   consumeLogoutRequest,
   decodeLogoutPayload,
   encodeLogoutMessage,
+  markLogoutRequestSeen,
   parseLogoutMessage,
   processInboundLogout,
   rememberLogoutRequest,
@@ -349,6 +353,38 @@ describe('processInboundLogout', () => {
     expect(result.error).toMatch(/expired/);
   });
 
+  it('strict: rejects a stale, future-dated, or missing IssueInstant', () => {
+    const issued = Date.parse('2026-06-01T12:00:00Z');
+    const check = (xml: string, now: number) =>
+      processInboundLogout({
+        binding: 'HTTP-POST',
+        payload: encodeLogoutMessage({
+          xml,
+          type: 'LogoutRequest',
+          binding: 'HTTP-POST',
+          destination: SP_SLO,
+          signing: idp
+        }).payload,
+        idpCert: idp.certPem,
+        strict: true,
+        now: new Date(now)
+      }).error;
+    const xml = buildLogoutRequest({
+      issuer: 'idp',
+      destination: SP_SLO,
+      nameID: 'johndoe',
+      issueInstant: new Date(issued).toISOString()
+    }).xml;
+
+    expect(check(xml, issued + MAX_MESSAGE_AGE_MS)).toBeUndefined();
+    expect(check(xml, issued - CLOCK_SKEW_MS)).toBeUndefined();
+    expect(check(xml, issued + MAX_MESSAGE_AGE_MS + CLOCK_SKEW_MS + 1)).toMatch(/not fresh/);
+    expect(check(xml, issued - CLOCK_SKEW_MS - 1)).toMatch(/not fresh/);
+    expect(check(xml.replace(/ IssueInstant="[^"]*"/, ''), issued)).toMatch(
+      /missing or invalid IssueInstant/
+    );
+  });
+
   it('lenient: accepts unsigned, but still reports a bad signature when a cert is known', () => {
     const unsigned = processInboundLogout({
       binding: 'HTTP-Redirect',
@@ -389,5 +425,15 @@ describe('pending LogoutRequest cache', () => {
 
     rememberLogoutRequest('_old', 0);
     expect(consumeLogoutRequest('_old', 11 * 60 * 1000)).toBe(false);
+  });
+});
+
+describe('seen LogoutRequest cache', () => {
+  it('flags a repeated ID until it ages out of the freshness window', () => {
+    clearSeenLogoutRequests();
+    expect(markLogoutRequestSeen('_a', 1_000)).toBe(true);
+    expect(markLogoutRequestSeen('_a', 2_000)).toBe(false);
+    expect(markLogoutRequestSeen('_b', 2_000)).toBe(true);
+    expect(markLogoutRequestSeen('_a', 1_000 + MAX_MESSAGE_AGE_MS + 3 * CLOCK_SKEW_MS)).toBe(true);
   });
 });

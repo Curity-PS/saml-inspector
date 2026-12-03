@@ -13,6 +13,7 @@ import {
   buildLogoutResponse,
   consumeLogoutRequest,
   encodeLogoutMessage,
+  markLogoutRequestSeen,
   processInboundLogout,
   rememberLogoutRequest,
   type EncodedLogoutMessage,
@@ -363,6 +364,14 @@ async function handleLogoutRequest(
     error = 'Expected a LogoutRequest in the SAMLRequest parameter';
   }
   if (!error && !msg?.nameID) error = 'LogoutRequest has no NameID';
+  if (!error && msg) {
+    // Remember the ID before acting on it, so a captured request can't be
+    // replayed to end sessions created after it. Enforced in strict mode only.
+    const firstSeen = msg.id ? markLogoutRequestSeen(msg.id) : false;
+    if (strict && !firstSeen) {
+      error = msg.id ? 'LogoutRequest ID has already been processed' : 'LogoutRequest has no ID';
+    }
+  }
 
   recordReceived('LogoutRequest', binding, payload, result, relayState, error);
 

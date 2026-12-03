@@ -39,6 +39,11 @@ const REDIRECT_SIG_ALGS: Record<string, string> = {
   'http://www.w3.org/2001/04/xmldsig-more#rsa-sha512': 'RSA-SHA512'
 };
 
+/** Max accepted age of an inbound message's IssueInstant (strict mode). */
+export const MAX_MESSAGE_AGE_MS = 5 * 60 * 1000;
+/** Tolerated clock difference with the IdP, applied to IssueInstant (strict mode). */
+export const CLOCK_SKEW_MS = 60 * 1000;
+
 export type SamlBinding = 'HTTP-Redirect' | 'HTTP-POST';
 export type LogoutMessageType = 'LogoutRequest' | 'LogoutResponse';
 type SamlParam = 'SAMLRequest' | 'SAMLResponse';
@@ -263,6 +268,7 @@ export interface ParsedLogoutMessage {
   issuer?: string;
   destination?: string;
   inResponseTo?: string;
+  issueInstant?: string;
   notOnOrAfter?: string;
   nameID?: string;
   sessionIndexes: string[];
@@ -333,6 +339,7 @@ export function parseLogoutMessage(xml: string): ParsedLogoutMessage {
     issuer: text(childElements(root, NS_SAML, 'Issuer')[0]),
     destination: attr(root, 'Destination'),
     inResponseTo: attr(root, 'InResponseTo'),
+    issueInstant: attr(root, 'IssueInstant'),
     notOnOrAfter: attr(root, 'NotOnOrAfter'),
     nameID: text(childElements(root, NS_SAML, 'NameID')[0]),
     sessionIndexes: childElements(root, NS_SAMLP, 'SessionIndex')
@@ -461,7 +468,7 @@ export interface InboundInput {
   idpCert?: string;
   /**
    * When true the message must carry a valid signature and pass the
-   * Destination / expiry checks. When false those are recorded but not
+   * Destination / IssueInstant freshness / expiry checks. When false those are recorded but not
    * enforced (SAML_IDP_SKIP_CERT_VALIDATION mode).
    */
   strict: boolean;
@@ -557,9 +564,18 @@ export function processInboundLogout(input: InboundInput): InboundResult {
       `Received: ${verified.destination}`;
     return result;
   }
+  const now = (input.now ?? new Date()).getTime();
+  const issuedAt = verified.issueInstant ? Date.parse(verified.issueInstant) : NaN;
+  if (Number.isNaN(issuedAt)) {
+    result.error = `${verified.type} has a missing or invalid IssueInstant`;
+    return result;
+  }
+  if (issuedAt > now + CLOCK_SKEW_MS || now - issuedAt > MAX_MESSAGE_AGE_MS + CLOCK_SKEW_MS) {
+    result.error = `${verified.type} is not fresh (IssueInstant=${verified.issueInstant})`;
+    return result;
+  }
   if (verified.notOnOrAfter) {
     const expiry = Date.parse(verified.notOnOrAfter);
-    const now = (input.now ?? new Date()).getTime();
     if (!Number.isNaN(expiry) && now >= expiry) {
       result.error = `${verified.type} has expired (NotOnOrAfter=${verified.notOnOrAfter})`;
       return result;
@@ -595,4 +611,28 @@ export function consumeLogoutRequest(id: string, now: number = Date.now()): bool
 
 export function clearPendingLogoutRequests(): void {
   pendingRequests.clear();
+}
+
+// ─── Processed inbound LogoutRequest IDs (replay protection) ─────────────
+
+/**
+ * IDs of inbound LogoutRequests already acted on. Entries only need to
+ * outlive the IssueInstant freshness window — anything older is rejected as
+ * stale before it gets here.
+ */
+const SEEN_TTL_MS = MAX_MESSAGE_AGE_MS + 2 * CLOCK_SKEW_MS;
+const seenRequests = new Map<string, number>();
+
+/** Records `id` as processed. False iff it was already seen (a replay). */
+export function markLogoutRequestSeen(id: string, now: number = Date.now()): boolean {
+  for (const [key, seenAt] of seenRequests) {
+    if (now - seenAt > SEEN_TTL_MS) seenRequests.delete(key);
+  }
+  if (seenRequests.has(id)) return false;
+  seenRequests.set(id, now);
+  return true;
+}
+
+export function clearSeenLogoutRequests(): void {
+  seenRequests.clear();
 }
