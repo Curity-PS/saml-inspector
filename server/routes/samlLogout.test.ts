@@ -348,6 +348,21 @@ describe('IdP-initiated logout', () => {
     expect(await isAuthenticated(bystander)).toBe(true);
   });
 
+  it('leaves sessions without a SessionIndex alone when the request names one', async () => {
+    const { sessionIndex: _omit, ...userWithoutIndex } = USER;
+    const other = request.agent(app);
+    await other.post('/__test/login').send(userWithoutIndex).expect(204);
+    const victim = await signedInAgent();
+    const { encoded } = idpRequest('HTTP-POST', idp);
+    await request(app)
+      .post('/saml/logout/callback')
+      .type('form')
+      .send({ SAMLRequest: encoded.payload })
+      .expect(302);
+    expect(await isAuthenticated(victim)).toBe(false);
+    expect(await isAuthenticated(other)).toBe(true);
+  });
+
   it('refuses unsigned or forged requests: session survives and the IdP gets a Requester status', async () => {
     for (const signing of [undefined, sp]) {
       const victim = await signedInAgent();

@@ -92,8 +92,9 @@ function endLocalSession(req: Request): Promise<void> {
 
 function matchesPrincipal(user: SessionUser | undefined, nameID: string, sessionIndexes: string[]) {
   if (!user || user.nameID !== nameID) return false;
-  if (sessionIndexes.length === 0 || !user.sessionIndex) return true;
-  return sessionIndexes.includes(user.sessionIndex);
+  // Only an empty SessionIndex list means "all sessions"; named indexes must match.
+  if (sessionIndexes.length === 0) return true;
+  return !!user.sessionIndex && sessionIndexes.includes(user.sessionIndex);
 }
 
 /**
