@@ -400,9 +400,72 @@ export function verifyEmbeddedSignature(xml: string, cert: string): string | nul
   }
 }
 
-/** Raw (still percent-encoded) `key=value` token from a query string. */
-function rawQueryToken(rawQuery: string, key: string): string | undefined {
-  return rawQuery.split('&').find((token) => token.split('=')[0] === key);
+/** Query parameters that carry SAML protocol meaning on the Redirect binding. */
+const REDIRECT_PROTOCOL_PARAMS = ['SAMLRequest', 'SAMLResponse', 'RelayState', 'SigAlg', 'Signature'];
+
+/**
+ * Raw (still percent-encoded) `key=value` tokens for the SAML protocol
+ * parameters. Rejects anything that would let the parameters a framework
+ * decodes differ from the octets a signature covers: a protocol key spelled
+ * with percent-encoding (`%53AMLRequest`) or given more than once. Other
+ * parameters are ignored.
+ */
+function scanRedirectQuery(rawQuery: string): Map<string, string> | { error: string } {
+  const tokens = new Map<string, string>();
+  for (const token of rawQuery.split('&')) {
+    if (!token) continue;
+    const rawKey = token.split('=')[0] ?? '';
+    let key: string;
+    try {
+      key = decodeURIComponent(rawKey.replace(/\+/g, ' '));
+    } catch {
+      key = rawKey;
+    }
+    if (!REDIRECT_PROTOCOL_PARAMS.includes(key)) continue;
+    if (key !== rawKey) return { error: `Percent-encoded parameter name not allowed: ${rawKey}` };
+    if (tokens.has(key)) return { error: `Duplicate ${key} parameter` };
+    tokens.set(key, token);
+  }
+  return tokens;
+}
+
+function tokenValue(token: string): string {
+  return token.slice(token.indexOf('=') + 1);
+}
+
+export interface RedirectMessage {
+  param: SamlParam;
+  /** Decoded (base64, still deflated) value of the message parameter. */
+  payload: string;
+  relayState?: string;
+}
+
+/**
+ * Extract the SAML message from a Redirect-binding query string. Reads the
+ * raw query rather than framework-parsed params, so the payload processed is
+ * the exact token the detached signature is checked over.
+ *
+ * Returns null when the query carries no SAML message at all.
+ */
+export function parseRedirectQuery(rawQuery: string): RedirectMessage | { error: string } | null {
+  const tokens = scanRedirectQuery(rawQuery);
+  if ('error' in tokens) return tokens;
+  const request = tokens.get('SAMLRequest');
+  const response = tokens.get('SAMLResponse');
+  if (!request && !response) return null;
+  if (request && response) return { error: 'Both SAMLRequest and SAMLResponse are present' };
+  const param: SamlParam = request ? 'SAMLRequest' : 'SAMLResponse';
+  const relayToken = tokens.get('RelayState');
+  try {
+    // Base64 can contain a literal '+', so the payload is not form-decoded.
+    const payload = decodeURIComponent(tokenValue((request ?? response) as string));
+    const relayState = relayToken
+      ? decodeURIComponent(tokenValue(relayToken).replace(/\+/g, ' '))
+      : undefined;
+    return { param, payload, relayState: relayState || undefined };
+  } catch {
+    return { error: 'Malformed percent-encoding in query' };
+  }
 }
 
 export interface RedirectSignatureResult {
@@ -410,6 +473,8 @@ export interface RedirectSignatureResult {
   valid: boolean;
   sigAlg?: string;
   signature?: string;
+  /** Decoded value of the SAMLRequest / SAMLResponse token the signature covers. */
+  payload?: string;
   error?: string;
 }
 
@@ -420,8 +485,10 @@ export interface RedirectSignatureResult {
  * that order — so this works on the raw query string, not parsed params.
  */
 export function verifyRedirectSignature(rawQuery: string, cert: string): RedirectSignatureResult {
-  const signatureToken = rawQueryToken(rawQuery, 'Signature');
-  const sigAlgToken = rawQueryToken(rawQuery, 'SigAlg');
+  const tokens = scanRedirectQuery(rawQuery);
+  if ('error' in tokens) return { signed: true, valid: false, error: tokens.error };
+  const signatureToken = tokens.get('Signature');
+  const sigAlgToken = tokens.get('SigAlg');
   if (!signatureToken || !sigAlgToken) return { signed: false, valid: false };
 
   let sigAlg: string;
@@ -438,10 +505,20 @@ export function verifyRedirectSignature(rawQuery: string, cert: string): Redirec
     return { signed: true, valid: false, sigAlg, signature, error: `Unsupported SigAlg: ${sigAlg}` };
   }
 
-  const messageToken =
-    rawQueryToken(rawQuery, 'SAMLRequest') ?? rawQueryToken(rawQuery, 'SAMLResponse');
+  const requestToken = tokens.get('SAMLRequest');
+  const responseToken = tokens.get('SAMLResponse');
+  if (requestToken && responseToken) {
+    return {
+      signed: true,
+      valid: false,
+      sigAlg,
+      signature,
+      error: 'Both SAMLRequest and SAMLResponse are present'
+    };
+  }
+  const messageToken = requestToken ?? responseToken;
   if (!messageToken) return { signed: true, valid: false, sigAlg, signature };
-  const relayStateToken = rawQueryToken(rawQuery, 'RelayState');
+  const relayStateToken = tokens.get('RelayState');
   const signedOctets = [messageToken, relayStateToken, sigAlgToken].filter(Boolean).join('&');
 
   try {
@@ -449,7 +526,8 @@ export function verifyRedirectSignature(rawQuery: string, cert: string): Redirec
       .createVerify(nodeAlg)
       .update(signedOctets)
       .verify(certToPem(cert), signature, 'base64');
-    return { signed: true, valid, sigAlg, signature };
+    const payload = decodeURIComponent(tokenValue(messageToken));
+    return { signed: true, valid, sigAlg, signature, payload };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     return { signed: true, valid: false, sigAlg, signature, error: message };
@@ -510,16 +588,23 @@ export function processInboundLogout(input: InboundInput): InboundResult {
   const result: InboundResult = { xml, message, signed: false };
 
   if (input.binding === 'HTTP-Redirect') {
+    const tokens = scanRedirectQuery(input.rawQuery ?? '');
     const hasDetached =
-      !!rawQueryToken(input.rawQuery ?? '', 'Signature') &&
-      !!rawQueryToken(input.rawQuery ?? '', 'SigAlg');
+      !('error' in tokens) && tokens.has('Signature') && tokens.has('SigAlg');
     result.signed = hasDetached;
     if (hasDetached && input.idpCert) {
       const check = verifyRedirectSignature(input.rawQuery ?? '', input.idpCert);
-      result.signatureValid = check.valid;
+      // The signature must cover the very payload being processed, not some
+      // other message parameter riding along in the same query.
+      const coversPayload = check.payload === input.payload;
+      result.signatureValid = check.valid && coversPayload;
       result.sigAlg = check.sigAlg;
       result.signature = check.signature;
-      if (!check.valid && check.error) result.error = check.error;
+      if (check.valid && !coversPayload) {
+        result.error = 'Signed message parameter does not match the processed payload';
+      } else if (!check.valid && check.error) {
+        result.error = check.error;
+      }
     }
   } else {
     result.signed = message.hasEmbeddedSignature;

@@ -14,6 +14,7 @@ import {
   consumeLogoutRequest,
   encodeLogoutMessage,
   markLogoutRequestSeen,
+  parseRedirectQuery,
   processInboundLogout,
   rememberLogoutRequest,
   type EncodedLogoutMessage,
@@ -409,18 +410,43 @@ async function handleLogoutRequest(
   deliver(res, encoded);
 }
 
+/** The inbound SAML message, read from the binding's raw transport. */
+function inboundMessage(
+  req: Request,
+  binding: SamlBinding,
+  rawQuery: string
+): { samlRequest?: string; samlResponse?: string; relayState?: string } | { error: string } {
+  if (binding === 'HTTP-Redirect') {
+    // Never from req.query: Express decodes parameter *names*, so a smuggled
+    // `%53AMLRequest` would be processed while the signature check covers a
+    // different token. parseRedirectQuery reads the exact signed octets.
+    const parsed = parseRedirectQuery(rawQuery);
+    if (!parsed || 'error' in parsed) return parsed ?? {};
+    return {
+      [parsed.param === 'SAMLRequest' ? 'samlRequest' : 'samlResponse']: parsed.payload,
+      relayState: parsed.relayState
+    };
+  }
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
+  const samlRequest = str(body.SAMLRequest);
+  const samlResponse = str(body.SAMLResponse);
+  if (samlRequest && samlResponse) {
+    return { error: 'Both SAMLRequest and SAMLResponse are present' };
+  }
+  return { samlRequest, samlResponse, relayState: str(body.RelayState) };
+}
+
 async function logoutCallback(req: Request, res: Response): Promise<void> {
   const binding: SamlBinding = req.method === 'POST' ? 'HTTP-POST' : 'HTTP-Redirect';
-  const params = ((binding === 'HTTP-POST' ? req.body : req.query) ?? {}) as Record<
-    string,
-    unknown
-  >;
-  const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
-  const samlRequest = str(params.SAMLRequest);
-  const samlResponse = str(params.SAMLResponse);
-  const relayState = str(params.RelayState);
   const queryStart = req.originalUrl.indexOf('?');
   const rawQuery = queryStart >= 0 ? req.originalUrl.slice(queryStart + 1) : '';
+  const inbound = inboundMessage(req, binding, rawQuery);
+  if ('error' in inbound) {
+    res.status(400).type('text/plain').send(`Invalid SAML logout message: ${inbound.error}`);
+    return;
+  }
+  const { samlRequest, samlResponse, relayState } = inbound;
 
   if (samlRequest || samlResponse) {
     const cfg = state.getSamlConfig();

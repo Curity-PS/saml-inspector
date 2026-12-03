@@ -365,6 +365,30 @@ describe('IdP-initiated logout', () => {
     expect(await isAuthenticated(other)).toBe(true);
   });
 
+  it('refuses a forged SAMLRequest smuggled next to a genuinely signed SAMLResponse', async () => {
+    const victim = await signedInAgent();
+    const signed = idpResponse('HTTP-Redirect', '_whatever', { signing: idp });
+    const forged = idpRequest('HTTP-Redirect', undefined).encoded;
+    const smuggled = new URL(forged.url as string).searchParams.get('SAMLRequest') as string;
+    const path = (signed.url as string).slice('http://localhost:3001'.length);
+
+    const res = await request(app)
+      .get(`${path}&%53AMLRequest=${encodeURIComponent(smuggled)}`)
+      .expect(400);
+    expect(res.text).toMatch(/Percent-encoded parameter name/);
+    expect(await isAuthenticated(victim)).toBe(true);
+    expect(messageStore.getAll().requests).toHaveLength(0);
+  });
+
+  it('rejects a POST carrying both SAMLRequest and SAMLResponse', async () => {
+    const { encoded } = idpRequest('HTTP-POST', idp);
+    await request(app)
+      .post('/saml/logout/callback')
+      .type('form')
+      .send({ SAMLRequest: encoded.payload, SAMLResponse: encoded.payload })
+      .expect(400);
+  });
+
   it('refuses a replayed LogoutRequest: sessions created after it survive', async () => {
     const { encoded } = idpRequest('HTTP-POST', idp);
     const post = () =>

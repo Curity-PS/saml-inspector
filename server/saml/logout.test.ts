@@ -18,6 +18,7 @@ import {
   encodeLogoutMessage,
   markLogoutRequestSeen,
   parseLogoutMessage,
+  parseRedirectQuery,
   processInboundLogout,
   rememberLogoutRequest,
   signLogoutMessage,
@@ -271,6 +272,31 @@ describe('encodeLogoutMessage', () => {
     });
   });
 
+  it('refuses to verify when a protocol parameter is percent-encoded or duplicated', () => {
+    const { xml } = buildLogoutResponse({ issuer: 'idp', destination: SP_SLO });
+    const encoded = encodeLogoutMessage({
+      xml,
+      type: 'LogoutResponse',
+      binding: 'HTTP-Redirect',
+      destination: SP_SLO,
+      signing: idp
+    });
+    const rawQuery = rawQueryOf(encoded.url as string);
+    expect(verifyRedirectSignature(rawQuery, idp.certPem).valid).toBe(true);
+    expect(verifyRedirectSignature(`${rawQuery}&%53AMLRequest=forged`, idp.certPem)).toMatchObject({
+      valid: false,
+      error: expect.stringMatching(/Percent-encoded parameter name/)
+    });
+    expect(verifyRedirectSignature(`${rawQuery}&SAMLRequest=forged`, idp.certPem)).toMatchObject({
+      valid: false,
+      error: expect.stringMatching(/Both SAMLRequest and SAMLResponse/)
+    });
+    expect(verifyRedirectSignature(`SAMLResponse=forged&${rawQuery}`, idp.certPem)).toMatchObject({
+      valid: false,
+      error: expect.stringMatching(/Duplicate SAMLResponse/)
+    });
+  });
+
   it('rejects unsupported detached signature algorithms (e.g. RSA-SHA1)', () => {
     const raw =
       'SAMLRequest=abc&SigAlg=' +
@@ -279,6 +305,42 @@ describe('encodeLogoutMessage', () => {
     const result = verifyRedirectSignature(raw, idp.certPem);
     expect(result.valid).toBe(false);
     expect(result.error).toMatch(/Unsupported SigAlg/);
+  });
+});
+
+describe('parseRedirectQuery', () => {
+  it('returns the message param, its raw-decoded payload, and the RelayState', () => {
+    expect(parseRedirectQuery('SAMLRequest=ab%2Bc%3D&RelayState=a+b%20c&other=1')).toEqual({
+      param: 'SAMLRequest',
+      payload: 'ab+c=',
+      relayState: 'a b c'
+    });
+    // A literal '+' in the payload is base64, not a form-encoded space.
+    expect(parseRedirectQuery('SAMLResponse=ab+c')).toEqual({
+      param: 'SAMLResponse',
+      payload: 'ab+c',
+      relayState: undefined
+    });
+  });
+
+  it('is null without a SAML message, and ignores unrelated parameters', () => {
+    expect(parseRedirectQuery('')).toBeNull();
+    expect(parseRedirectQuery('state=x&%66oo=1&foo=2')).toBeNull();
+  });
+
+  it('rejects encoded protocol names, duplicates, both messages, and bad encoding', () => {
+    expect(parseRedirectQuery('SAMLResponse=a&%53AMLRequest=b')).toEqual({
+      error: expect.stringMatching(/Percent-encoded parameter name/)
+    });
+    expect(parseRedirectQuery('SAMLRequest=a&SAMLRequest=b')).toEqual({
+      error: 'Duplicate SAMLRequest parameter'
+    });
+    expect(parseRedirectQuery('SAMLRequest=a&SAMLResponse=b')).toEqual({
+      error: 'Both SAMLRequest and SAMLResponse are present'
+    });
+    expect(parseRedirectQuery('SAMLRequest=%E0%A4%A')).toEqual({
+      error: 'Malformed percent-encoding in query'
+    });
   });
 });
 
@@ -351,6 +413,20 @@ describe('processInboundLogout', () => {
     });
     expect(result.signatureValid).toBe(true);
     expect(result.error).toMatch(/expired/);
+  });
+
+  it('strict: rejects a payload other than the one the signature covers', () => {
+    const signed = redirectInbound(idp);
+    const forged = redirectInbound(undefined);
+    const result = processInboundLogout({
+      binding: 'HTTP-Redirect',
+      payload: forged.payload,
+      rawQuery: signed.rawQuery,
+      idpCert: idp.certPem,
+      strict: true
+    });
+    expect(result.signatureValid).toBe(false);
+    expect(result.error).toMatch(/does not match the processed payload/);
   });
 
   it('strict: rejects a stale, future-dated, or missing IssueInstant', () => {
