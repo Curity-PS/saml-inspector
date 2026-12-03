@@ -151,6 +151,9 @@ async function terminateSessionsFor(
 
 // ─── Inspector capture ────────────────────────────────────────────────────
 
+/** How much of an undecodable inbound payload to keep in the message store. */
+const MAX_RAW_CAPTURE = 4096;
+
 function record(
   type: LogoutMessageType,
   raw: string,
@@ -159,10 +162,24 @@ function record(
   logout: LogoutCaptureInfo
 ): void {
   const timestamp = new Date().toISOString();
-  const decoded = decodeSAML(raw);
+  // Reuse the XML already decoded under the inflation cap — never re-inflate
+  // the raw payload, which may be a rejected deflate bomb.
+  const captured = xml !== undefined ? raw : raw.slice(0, MAX_RAW_CAPTURE);
+  const decoded =
+    xml !== undefined
+      ? decodeSAML(xml, false)
+      : { error: 'Payload could not be decoded', raw: captured };
   // Embedded-signature algorithms; undefined for unsigned / detached.
   const { signatureAlgorithm, digestAlgorithm } = extractSignatureInfo(xml);
-  const entry = { timestamp, raw, decoded, ...fields, signatureAlgorithm, digestAlgorithm, logout };
+  const entry = {
+    timestamp,
+    raw: captured,
+    decoded,
+    ...fields,
+    signatureAlgorithm,
+    digestAlgorithm,
+    logout
+  };
   if (type === 'LogoutRequest') messageStore.recordRequest(entry);
   else messageStore.recordResponse({ ...entry, assertionSigned: false });
 }

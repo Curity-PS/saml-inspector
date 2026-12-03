@@ -2,6 +2,7 @@ import * as crypto from 'node:crypto';
 import * as zlib from 'node:zlib';
 import { SignedXml } from 'xml-crypto';
 import { DOMParser } from '@xmldom/xmldom';
+import { MAX_INFLATED_BYTES } from './decode';
 
 /**
  * SAML 2.0 Single Logout (SLO) wire-format helpers: build, sign, encode,
@@ -37,9 +38,6 @@ const REDIRECT_SIG_ALGS: Record<string, string> = {
   'http://www.w3.org/2001/04/xmldsig-more#rsa-sha384': 'RSA-SHA384',
   'http://www.w3.org/2001/04/xmldsig-more#rsa-sha512': 'RSA-SHA512'
 };
-
-/** Cap on inflated Redirect-binding payloads (guards against deflate bombs). */
-const MAX_INFLATED_BYTES = 1024 * 1024;
 
 export type SamlBinding = 'HTTP-Redirect' | 'HTTP-POST';
 export type LogoutMessageType = 'LogoutRequest' | 'LogoutResponse';

@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as zlib from 'node:zlib';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import type { Express } from 'express';
@@ -400,6 +401,17 @@ describe('fallbacks', () => {
     const res = await agent.get('/saml/logout/callback').expect(302);
     expect(res.headers.location).toBe(`${CLIENT}/?logout=true`);
     expect(await isAuthenticated(agent)).toBe(false);
+  });
+
+  it('records a deflate-bomb Redirect payload without re-inflating it', async () => {
+    const bomb = zlib.deflateRawSync(Buffer.alloc(8 * 1024 * 1024, 'a')).toString('base64');
+    await request(app)
+      .get(`/saml/logout/callback?SAMLRequest=${encodeURIComponent(bomb)}`)
+      .expect(302);
+    const captured = messageStore.getAll().requests[0];
+    expect(captured?.logout?.error).toMatch(/Could not decode/);
+    expect(captured?.decoded).toMatchObject({ error: 'Payload could not be decoded' });
+    expect(JSON.stringify(captured).length).toBeLessThan(64 * 1024);
   });
 
   it('POST /saml/logout/callback without a SAML message is a 400', async () => {
